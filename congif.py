@@ -1,0 +1,88 @@
+# ---------------------------------------------------------------------------
+# Legacy XGBoost baseline configuration (kept for backward compatibility)
+# ---------------------------------------------------------------------------
+DATA_PATH = "data/final_nv_navigation_dataset.csv"
+
+MODEL_PATH = "models/xgboost_model.pkl"
+
+SCALER_PATH = "models/scaler.pkl"
+
+OUTPUT_PATH = "outputs/"
+
+
+# ---------------------------------------------------------------------------
+# Deep-learning pipeline configuration
+# (Final Deep-Learning Pipeline: NV sim -> BiLSTM / Transformer ->
+#  Physics-Informed Transformer -> Uncertainty -> EKF -> QNAV)
+# ---------------------------------------------------------------------------
+
+# ---- Stage 1: multi-mission NV sensor simulation --------------------------
+MULTI_MISSION_DATA_PATH = "data/multi_mission_dataset.csv"
+MISSION_INDEX_PATH = "data/mission_index.csv"
+NUM_MISSIONS = 80
+DT_S = 1.0
+RANDOM_SEED = 42
+
+# ---- Stage 2: preprocessing ------------------------------------------------
+TRAIN_FRACTION = 0.70
+VAL_FRACTION = 0.15
+TEST_FRACTION = 0.15
+DL_SCALER_PATH = "models/dl_feature_scaler.pkl"
+DL_TARGET_SCALER_PATH = "models/dl_target_scaler.pkl"
+
+FEATURE_COLUMNS = [
+    "Bx_meas_nT",
+    "By_meas_nT",
+    "Bz_meas_nT",
+    "B_total_meas_nT",
+    "B_proj_D1_nT",
+    "B_proj_D2_nT",
+    "B_proj_D3_nT",
+    "B_proj_D4_nT",
+    "roll_deg",
+    "pitch_deg",
+    "yaw_deg",
+]
+
+TARGET_COLUMNS = ["Px_m", "Py_m", "Pz_m"]  # local East / North / Up (ENU)
+
+# ---- Stage 3: sequence construction ---------------------------------------
+SEQUENCE_LENGTH = 32
+
+# ---- Stage 4 / 5 / 6: model hyper-parameters -------------------------------
+HIDDEN_SIZE = 64
+NUM_LSTM_LAYERS = 1
+DROPOUT = 0.2
+
+TRANSFORMER_D_MODEL = 64
+TRANSFORMER_NHEAD = 4
+TRANSFORMER_LAYERS = 2
+TRANSFORMER_FF = 128
+
+BATCH_SIZE = 256
+NUM_EPOCHS = 40
+LEARNING_RATE = 1e-3
+WEIGHT_DECAY = 1e-5
+EARLY_STOP_PATIENCE = 12
+
+# ---- Stage 6: physics-informed loss weights --------------------------------
+LAMBDA_POSITION = 1.0
+LAMBDA_MAGNETIC = 0.25
+LAMBDA_MOTION = 0.1
+LAMBDA_SMOOTHNESS = 0.05
+
+# ---- Stage 7: uncertainty ---------------------------------------------------
+MIN_LOG_VAR = -8.0
+MAX_LOG_VAR = 8.0
+
+# ---- Stage 8: EKF ------------------------------------------------------------
+EKF_PROCESS_NOISE = 0.5
+EKF_USE_MODEL_UNCERTAINTY = True
+
+# ---- Model checkpoint paths -------------------------------------------------
+BILSTM_MODEL_PATH = "models/bilstm_model.pt"
+TRANSFORMER_MODEL_PATH = "models/temporal_transformer_model.pt"
+PHYSICS_TRANSFORMER_MODEL_PATH = "models/physics_transformer_model.pt"
+
+# ---- Stage 12: QNAV export --------------------------------------------------
+QNAV_EXPORT_PATH = "outputs/qnav_dashboard.json"
