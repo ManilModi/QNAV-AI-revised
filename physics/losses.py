@@ -18,59 +18,48 @@ from physics.magnetic_forward_model import predicted_field
 def position_loss(pred_position, true_position, log_var=None):
     """
     Predicted position vs true position.
-
-    If log_var is provided (Stage 7 uncertainty head), uses a Gaussian
-    negative log-likelihood so the model is trained to predict calibrated
-    uncertainty jointly with position; otherwise falls back to plain MSE.
+    Temporarily using plain MSE to stabilize training and prevent
+    exp(-log_var) spikes before re-enabling Gaussian NLL.
     """
-    if log_var is None:
-        return nn.functional.mse_loss(pred_position, true_position)
-
-    precision = torch.exp(-log_var)
-    nll = 0.5 * (precision * (pred_position - true_position) ** 2 + log_var)
-    return nll.mean()
+    return nn.functional.mse_loss(pred_position, true_position)
 
 
 def magnetic_consistency_loss(pred_position_physical, measured_field_physical):
     """
     Predicted position -> magnetic forward model -> predicted magnetic
     field -> compare with the measured magnetic field at that time step.
-
-    The raw field values live on a ~45,000 nT scale, so a plain MSE here
-    would be many orders of magnitude larger than the position loss
-    (which operates on standardized targets) and would dominate the
-    combined objective regardless of lambda_magnetic. Normalize by the
-    squared field scale so this term is on a comparable footing with the
-    other three loss terms before weighting.
+    Uses Smooth L1 (Huber) loss to prevent extreme outliers from the
+    forward model from exploding gradients.
     """
     predicted = predicted_field(pred_position_physical)
     field_scale = 45000.0
     normalized_diff = (predicted - measured_field_physical) / field_scale
-    return (normalized_diff ** 2).mean()
+    return nn.functional.smooth_l1_loss(
+        normalized_diff,
+        torch.zeros_like(normalized_diff),
+        beta=1.0,
+    )
 
 
 def motion_consistency_loss(pred_position_physical, dt_s=1.0, max_speed_mps=350.0):
+    """
+    Ensure consecutive predictions within a batch are physically
+    consistent. Normalized by max_speed_mps so mission-boundary jumps
+    stay bounded instead of producing 10^8+ spikes.
+    """
     if pred_position_physical.size(0) < 2:
         return torch.tensor(0.0, device=pred_position_physical.device)
 
     diffs = pred_position_physical[1:] - pred_position_physical[:-1]
     implied_speed = torch.norm(diffs, dim=1) / dt_s
-    # Normalize by max_speed_mps so spikes stay bounded instead of 10^8+
     violation = torch.clamp((implied_speed - max_speed_mps) / max_speed_mps, min=0.0)
     return (violation ** 2).mean()
 
 
 def smoothness_loss(pred_position_physical, position_scale_m=200.0):
     """
-    Penalize unrealistic position jumps (second-derivative-style).
-
-    pred_position_physical is in metres, where a typical frame-to-frame
-    displacement is on the order of tens to a couple hundred metres
-    (speed * dt). Normalize by position_scale_m so this term sits on a
-    comparable footing with the (standardized-target-scale) position
-    loss before weighting -- otherwise, like the magnetic loss above,
-    the raw squared-metres magnitude would dominate the combined
-    objective regardless of lambda_smoothness.
+    Penalize unrealistic position jumps (second-derivative-style),
+    normalized by position_scale_m.
     """
     if pred_position_physical.size(0) < 3:
         return torch.tensor(0.0, device=pred_position_physical.device)
