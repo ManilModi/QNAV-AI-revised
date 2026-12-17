@@ -60,6 +60,7 @@ def train_baseline_model(
             pred = model(xb)
             loss = criterion(pred, yb)
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
             train_losses.append(loss.item())
 
@@ -174,7 +175,11 @@ def train_physics_informed_model(
                 lambda_smoothness=lambda_smoothness,
             )
 
+            if epoch == 0 and len(train_losses) == 0:
+                print("First batch physics losses:", components)
+
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
             train_losses.append(components["total"])
 

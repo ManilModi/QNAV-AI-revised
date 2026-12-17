@@ -50,21 +50,13 @@ def magnetic_consistency_loss(pred_position_physical, measured_field_physical):
 
 
 def motion_consistency_loss(pred_position_physical, dt_s=1.0, max_speed_mps=350.0):
-    """
-    Ensure consecutive predictions within a batch are physically
-    consistent -- i.e. implied velocity between consecutive samples in
-    the batch does not exceed a physically plausible vehicle speed.
-    (Samples in a batch are shuffled sequence *windows*, so this
-    regularizes the magnitude of frame-to-frame displacement rather than
-    literal adjacency; combined with the smoothness loss below it
-    discourages physically implausible jumps.)
-    """
     if pred_position_physical.size(0) < 2:
         return torch.tensor(0.0, device=pred_position_physical.device)
 
     diffs = pred_position_physical[1:] - pred_position_physical[:-1]
     implied_speed = torch.norm(diffs, dim=1) / dt_s
-    violation = torch.clamp(implied_speed - max_speed_mps, min=0.0)
+    # Normalize by max_speed_mps so spikes stay bounded instead of 10^8+
+    violation = torch.clamp((implied_speed - max_speed_mps) / max_speed_mps, min=0.0)
     return (violation ** 2).mean()
 
 

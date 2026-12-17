@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # QNAV-AI
 
 **Deep-learning navigation pipeline for NV-center quantum magnetometer sensing**, built for the QNAV project. Upgrades the original single-mission XGBoost baseline into a full multi-mission deep-learning pipeline, culminating in a **Physics-Informed Transformer** with uncertainty estimation and Kalman-filter fusion.
@@ -95,3 +96,6 @@ python main.py
 ## Author
 
 Ujas Banke
+=======
+# QNAV-AI-revised
+>>>>>>> 38182cadfe9e5bb052c9b9d9065fea4c278dc73b
