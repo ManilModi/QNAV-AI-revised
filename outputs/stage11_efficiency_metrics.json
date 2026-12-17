@@ -2,16 +2,16 @@
   "BiLSTM": {
     "parameter_count": 75779,
     "model_size_MB": 0.2890739440917969,
-    "inference_time_ms_per_sample": 2.880343124979845
+    "inference_time_ms_per_sample": 0.21115437493790523
   },
   "Temporal Transformer": {
     "parameter_count": 69891,
     "model_size_MB": 0.2666130065917969,
-    "inference_time_ms_per_sample": 0.2738143750320887
+    "inference_time_ms_per_sample": 0.23129437495299499
   },
   "Physics-Informed Transformer": {
     "parameter_count": 72070,
     "model_size_MB": 0.27492523193359375,
-    "inference_time_ms_per_sample": 0.5078468750070897
+    "inference_time_ms_per_sample": 0.2310818749720056
   }
 }

@@ -125,7 +125,7 @@ def train_physics_informed_model(
     train_loader = DataLoader(
         SequenceDataset(train_data["X"], train_data["y"]),
         batch_size=batch_size,
-        shuffle=False,
+        shuffle=True,
     )
     val_loader = DataLoader(
         SequenceDataset(val_data["X"], val_data["y"]),
@@ -177,6 +177,9 @@ def train_physics_informed_model(
 
             if epoch == 0 and len(train_losses) == 0:
                 print("First batch physics losses:", components)
+
+            if components["total"] > 10.0:
+                print(f"SPIKE at epoch {epoch + 1}:", components)
 
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)

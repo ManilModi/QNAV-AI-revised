@@ -68,12 +68,12 @@ EARLY_STOP_PATIENCE = 12
 # ---- Stage 6: physics-informed loss weights --------------------------------
 LAMBDA_POSITION = 1.0
 LAMBDA_MAGNETIC = 0.25
-LAMBDA_MOTION = 0.1
-LAMBDA_SMOOTHNESS = 0.05
+LAMBDA_MOTION = 0.0      # Disable until mission boundaries are masked in losses.py
+LAMBDA_SMOOTHNESS = 0.0  # Disable until mission boundaries are masked in losses.py
 
 # ---- Stage 7: uncertainty ---------------------------------------------------
-MIN_LOG_VAR = -8.0
-MAX_LOG_VAR = 8.0
+MIN_LOG_VAR = -5.0
+MAX_LOG_VAR = 3.0        # Prevents log_var from drowning out position gradients
 
 # ---- Stage 8: EKF ------------------------------------------------------------
 EKF_PROCESS_NOISE = 0.5
