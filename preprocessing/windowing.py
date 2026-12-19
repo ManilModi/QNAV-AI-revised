@@ -1,17 +1,37 @@
 """
 Stage 3 -- Sequence construction.
 
-Builds temporal windows [t-31 ... t] -> target at t, per mission, so that
+Builds temporal windows [t-31 ... t-1] -> target at t, per mission, so that
 no window ever crosses a mission boundary (each mission is its own
 independent trajectory).
 
 Input per sample:  [sequence_length x num_features]
-Target per sample: [E, N, U] (local Cartesian position) at time t
+Target per sample: [dPx_m, dPy_m, dPz_m] (relative step-wise ENU displacement)
+                   or whatever is configured in cfg.TARGET_COLUMNS.
 """
 
 import numpy as np
 
 import congif as cfg
+
+
+def add_relative_targets(
+    df,
+    pos_cols=("Px_m", "Py_m", "Pz_m"),
+    delta_cols=("dPx_m", "dPy_m", "dPz_m"),
+):
+    """
+    Computes per-step displacement (odometry) strictly within each mission:
+        dP(t) = P(t) - P(t - 1)
+    The first row of each mission gets displacement 0.0.
+
+    Call this in preprocess_dl.py right after validate_missions(df) and
+    before mission_level_split(df) so target_scaler fits on dPx_m/dPy_m/dPz_m.
+    """
+    df = df.sort_values(["mission_id", "time_s"]).copy()
+    for p_col, d_col in zip(pos_cols, delta_cols):
+        df[d_col] = df.groupby("mission_id")[p_col].diff().fillna(0.0)
+    return df
 
 
 def build_windows_for_mission(mission_df, sequence_length):
@@ -31,7 +51,7 @@ def build_windows_for_mission(mission_df, sequence_length):
 
     num_windows = n - sequence_length
     x = np.stack(
-        [features[i:i + sequence_length] for i in range(num_windows)], axis=0
+        [features[i : i + sequence_length] for i in range(num_windows)], axis=0
     )
     y = targets[sequence_length:n]
     t = times[sequence_length:n]

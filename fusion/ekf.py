@@ -1,13 +1,10 @@
 """
-Stage 8 -- Optional EKF.
+Stage 8 -- EKF (Position smoothing + Odometry integration).
 
-Physics-Informed Transformer -> (position, uncertainty) -> EKF ->
-smoothed position.
-
-The EKF is an *integration layer*, not the main AI contribution: it
-takes the network's per-step position estimate and its predicted
-uncertainty (when available) and fuses them over time with a simple
-constant-velocity process model to produce a smoothed trajectory.
+Supports both:
+1. Absolute position smoothing (legacy): ConstantVelocityEKF
+2. Relative displacement (odometry) integration: integrate_odometry_ekf
+   and integrate_odometry_per_mission
 """
 
 import numpy as np
@@ -68,6 +65,74 @@ class ConstantVelocityEKF:
         self.P = (np.eye(6) - K @ self.H) @ P_pred
 
         return self.x[:3].copy()
+
+
+def integrate_odometry_ekf(
+    pred_deltas,
+    initial_position,
+    pred_variances=None,
+    process_noise=None,
+):
+    """
+    Integrates predicted relative displacements (dPx, dPy, dPz) starting
+    from a mission's initial position p0 = [Px_0, Py_0, Pz_0].
+
+    Args:
+        pred_deltas: [N, 3] predicted step displacements in meters.
+        initial_position: [3,] starting ENU position [Px_0, Py_0, Pz_0].
+        pred_variances: optional [N, 3] predicted variances (sigma^2).
+        process_noise: base process noise scalar.
+
+    Returns:
+        est_positions: [N, 3] reconstructed ENU trajectory in meters.
+        est_covariances: [N, 3] per-axis variance at each step.
+    """
+    q = cfg.EKF_PROCESS_NOISE if process_noise is None else process_noise
+    n = len(pred_deltas)
+    est_positions = np.zeros((n, 3), dtype=np.float32)
+    est_covariances = np.zeros((n, 3), dtype=np.float32)
+
+    state = np.array(initial_position, dtype=np.float32).copy()
+    P = np.zeros(3, dtype=np.float32)
+
+    for i in range(n):
+        state = state + pred_deltas[i]
+        if pred_variances is not None and cfg.EKF_USE_MODEL_UNCERTAINTY:
+            Q = np.maximum(pred_variances[i], 1e-3) + q
+        else:
+            Q = np.full(3, q, dtype=np.float32)
+        P = P + Q
+        est_positions[i] = state
+        est_covariances[i] = P
+
+    return est_positions, est_covariances
+
+
+def integrate_odometry_per_mission(
+    pred_deltas,
+    mission_ids,
+    initial_positions_by_mission,
+    pred_variances=None,
+    process_noise=None,
+):
+    """
+    Reconstructs global ENU trajectories mission-by-mission from predicted
+    step-wise displacements.
+
+    initial_positions_by_mission: dict mapping mission_id -> [Px_0, Py_0, Pz_0].
+    """
+    est_positions = np.zeros_like(pred_deltas, dtype=np.float32)
+
+    for mission_id in np.unique(mission_ids):
+        mask = mission_ids == mission_id
+        var_subset = pred_variances[mask] if pred_variances is not None else None
+        p0 = initial_positions_by_mission[mission_id]
+        pos_m, _ = integrate_odometry_ekf(
+            pred_deltas[mask], p0, var_subset, process_noise=process_noise
+        )
+        est_positions[mask] = pos_m
+
+    return est_positions
 
 
 def apply_ekf_to_trajectory(positions, variances=None, dt_s=1.0):

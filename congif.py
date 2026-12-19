@@ -44,7 +44,8 @@ FEATURE_COLUMNS = [
     "yaw_deg",
 ]
 
-TARGET_COLUMNS = ["Px_m", "Py_m", "Pz_m"]  # local East / North / Up (ENU)
+# Switch from absolute ENU position to relative step-wise displacement (odometry)
+TARGET_COLUMNS = ["dPx_m", "dPy_m", "dPz_m"]
 
 # ---- Stage 3: sequence construction ---------------------------------------
 SEQUENCE_LENGTH = 32
@@ -67,7 +68,7 @@ EARLY_STOP_PATIENCE = 12
 
 # ---- Stage 6: physics-informed loss weights --------------------------------
 LAMBDA_POSITION = 1.0
-LAMBDA_MAGNETIC = 0.25
+LAMBDA_MAGNETIC = 0.0
 LAMBDA_MOTION = 0.0      # Disable until mission boundaries are masked in losses.py
 LAMBDA_SMOOTHNESS = 0.0  # Disable until mission boundaries are masked in losses.py
 

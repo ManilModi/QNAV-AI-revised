@@ -1,9 +1,10 @@
 """
 Stage 2 -- Data preprocessing.
 
-Raw missions -> validation -> missing/invalid check -> normalization ->
-mission-level train/val/test split -> (sequence generation happens in
-preprocessing/windowing.py, stage 3).
+Raw missions -> relative displacement targets -> validation ->
+missing/invalid check -> normalization -> mission-level train/val/test
+split -> (sequence generation happens in preprocessing/windowing.py,
+stage 3).
 
 Split first, create windows second -- so that no sliding window ever
 straddles a train/val/test boundary, and no mission appears in more than
@@ -18,6 +19,7 @@ import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
 import congif as cfg
+from preprocessing.windowing import add_relative_targets
 
 
 def load_raw_missions(path=None):
@@ -112,6 +114,12 @@ def preprocess():
     physical units (metres).
     """
     df = load_raw_missions()
+
+    # Compute relative step-wise displacement targets (dPx_m, dPy_m, dPz_m)
+    # strictly within each mission before validating/splitting/scaling.
+    if all(c in ["dPx_m", "dPy_m", "dPz_m"] for c in cfg.TARGET_COLUMNS):
+        df = add_relative_targets(df)
+
     df = validate_missions(df)
 
     splits_raw = mission_level_split(df)
