@@ -8,8 +8,11 @@ Physics-Informed Transformer + Uncertainty + EKF
 
 Supports both:
 - Absolute position targets: ["Px_m", "Py_m", "Pz_m"]
-- Relative odometry targets: ["dPx_m", "dPy_m", "dPz_m"] (automatically
-  integrated back to ENU trajectories per mission for evaluation).
+- Relative odometry targets: ["dPx_m", "dPy_m", "dPz_m"]
+  By default, evaluates per-step displacement error (matching Stage 10
+  ablation and keeping uncertainty calibration NLL/coverage_95 accurate).
+  Pass evaluate_step_level=False to integrate displacements into full
+  open-loop ENU trajectories.
 """
 
 import numpy as np
@@ -59,6 +62,7 @@ def run_stage9_evaluation(
     mission_index_df,
     dt_s=cfg.DT_S,
     initial_positions_by_mission=None,
+    evaluate_step_level=True,
 ):
     X_test = test_data["X"]
     y_true_scaled = test_data["y"]
@@ -66,14 +70,14 @@ def run_stage9_evaluation(
 
     y_true_raw = y_true_scaled * target_scaler.scale_ + target_scaler.mean_
     odometry = _is_odometry_mode()
+    integrate = odometry and (not evaluate_step_level)
 
-    if odometry:
+    if integrate:
         p0_map = (
             initial_positions_by_mission
             if initial_positions_by_mission is not None
             else _default_initial_positions(mission_ids)
         )
-        # Reconstruct true ENU trajectories from true per-step displacements
         y_true_eval = integrate_odometry_per_mission(y_true_raw, mission_ids, p0_map)
     else:
         y_true_eval = y_true_raw
@@ -84,7 +88,7 @@ def run_stage9_evaluation(
     y_pred_bilstm = predict_baseline(bilstm_model, X_test, target_scaler)
     y_eval_bilstm = (
         integrate_odometry_per_mission(y_pred_bilstm, mission_ids, p0_map)
-        if odometry
+        if integrate
         else y_pred_bilstm
     )
     results.append(evaluate_model_variant("BiLSTM", y_true_eval, y_eval_bilstm))
@@ -93,7 +97,7 @@ def run_stage9_evaluation(
     y_pred_transformer = predict_baseline(transformer_model, X_test, target_scaler)
     y_eval_transformer = (
         integrate_odometry_per_mission(y_pred_transformer, mission_ids, p0_map)
-        if odometry
+        if integrate
         else y_pred_transformer
     )
     results.append(
@@ -106,7 +110,7 @@ def run_stage9_evaluation(
     )
     y_eval_physics = (
         integrate_odometry_per_mission(y_pred_physics, mission_ids, p0_map)
-        if odometry
+        if integrate
         else y_pred_physics
     )
     results.append(
@@ -125,7 +129,7 @@ def run_stage9_evaluation(
         )
 
     # 5) Physics-Informed Transformer + Uncertainty + EKF
-    if odometry:
+    if integrate:
         y_eval_ekf = integrate_odometry_per_mission(
             y_pred_physics, mission_ids, p0_map, pred_variances=variance_physics
         )
