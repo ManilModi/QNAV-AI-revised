@@ -1,0 +1,38 @@
+Getting down from **~54.7 m** (per-step) toward **~10 m** is definitely possible in simulation—though it helps to first note the real-world baseline: in field trials (like Q-CTRL's 2025 quantum MagNav flights), pure magnetic-only navigation without GPS typically achieves **~10–50 m bounded error** in ideal map-matching setups, and **~112–180 m** in real-world airborne/ground trials with onboard platform interference.
+
+Right now, your **54.70 m** MAE is almost entirely caused by **horizontal velocity/displacement ambiguity** (your vertical error is already **0.42 m**!). Here are the highest-leverage optimizations to push QNAV-AI down toward **~10–15 m**, ordered by impact:
+
+### 1. Re-enable `magnetic_consistency_loss` Using Reconstructed Positions
+
+Right now `LAMBDA_MAGNETIC = 0.0` because `predicted_field()` expects an *absolute* position `(Px_m, Py_m, Pz_m)`, not a delta `(dPx_m, dPy_m, dPz_m)`.
+
+* **How to fix:** In your training loss, pass the previous known position `prev_pos` along with each batch and evaluate:
+
+$$\hat{P}_t = P_{t-1} + \widehat{\Delta P}_t$$
+
+
+
+Then call `predicted_field(P_hat)` and compare against the measured NV field. That gives the network a **global magnetic-map anchor** without forcing it to predict 20 km coordinates from scratch.
+
+### 2. Add Temporal Derivative (`diff`) & Rolling Features to `FEATURE_COLUMNS`
+
+Currently your 11 features are raw instantaneous values (`Bx, By, Bz`, `B_proj_D1–D4`, `roll, pitch, yaw`).
+
+* **Why it helps:** With a 1-second sampling rate, feeding explicit first derivatives ($\Delta B_x, \Delta B_y, \Delta B_z$, $\Delta \text{yaw}$) and short rolling means/stds directly removes the burden of having the Transformer's early linear layer approximate finite differences inside noisy inputs.
+
+### 3. Fix the EKF for Curving Routes (`figure_eight` / `loiter_circle`)
+
+Your `By Route Type` output proved why the current EKF jumped from **54.70 m → 74.25 m**:
+
+* **`climb_turn`**: `48.85 m` | **`straight`**: `64.68 m` | **`loiter_circle`**: `162.49 m`
+* Because `ConstantVelocityEKF` assumes straight-line motion, it **lags behind turns**. Two concrete upgrades:
+1. **Swap to a Constant-Acceleration (or Coordinated-Turn) EKF** using `yaw_deg` rate ($\omega$) so curved paths don't lag.
+2. **Use magnetic-map measurement updates in the EKF:** Instead of feeding the EKF the network's *own* predicted displacement as a pseudo-measurement, let the network's delta drive the **predict** step ($\mathbf{x}_k = \mathbf{x}_{k-1} + \widehat{\Delta P}_k$) and let the **magnetic anomaly map residual** ($B_{\text{meas}} - B_{\text{map}}(\mathbf{x}_k)$) drive the **update** step. That is how real-world MagNav bounds drift.
+
+
+
+### 4. Tune Loss Function & Sequence Window
+
+* **Switch `position_loss` to Huber / Smooth L1** (if you haven't already after the odometry switch) so rare extreme-noise spikes don't distort the gradient.
+* **Test `SEQUENCE_LENGTH = 64` (or `16`):** On high-dynamic turns, a 32-second window can smear the magnetic gradient across a curve; a shorter window or adding a **1D-CNN stem** before the Transformer sharpens local displacement estimates.
+* **Check `extreme` noise separately:** Your `high` noise missions already hit **`38.35 m` MAE**, whereas `extreme` hit `99.40 m`. Weighting or augmenting training samples with higher sensor noise will pull down the tail and lower overall CEP95.
