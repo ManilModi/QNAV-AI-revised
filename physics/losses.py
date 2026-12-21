@@ -17,21 +17,32 @@ from physics.magnetic_forward_model import predicted_field
 
 def position_loss(pred_position, true_position, log_var=None):
     """
-    Predicted position vs true position.
-    Temporarily using plain MSE to stabilize training and prevent
-    exp(-log_var) spikes before re-enabling Gaussian NLL.
+    Predicted displacement/position vs true displacement/position.
+    Uses Smooth L1 (Huber) loss so rare extreme-noise spikes don't
+    skew gradients while staying quadratic near zero.
     """
-    return nn.functional.mse_loss(pred_position, true_position)
+    return nn.functional.smooth_l1_loss(pred_position, true_position, beta=1.0)
 
 
-def magnetic_consistency_loss(pred_position_physical, measured_field_physical):
+def magnetic_consistency_loss(
+    pred_position_physical,
+    measured_field_physical,
+    prev_position_physical=None,
+):
     """
-    Predicted position -> magnetic forward model -> predicted magnetic
-    field -> compare with the measured magnetic field at that time step.
+    Predicted position (or prev_pos + pred_delta in odometry mode) ->
+    magnetic forward model -> predicted magnetic field -> compare with
+    the measured magnetic field at that time step.
+
     Uses Smooth L1 (Huber) loss to prevent extreme outliers from the
     forward model from exploding gradients.
     """
-    predicted = predicted_field(pred_position_physical)
+    if prev_position_physical is not None:
+        query_position = prev_position_physical + pred_position_physical
+    else:
+        query_position = pred_position_physical
+
+    predicted = predicted_field(query_position)
     field_scale = 45000.0
     normalized_diff = (predicted - measured_field_physical) / field_scale
     return nn.functional.smooth_l1_loss(
@@ -75,13 +86,18 @@ def physics_informed_total_loss(
     pred_position_physical,
     measured_field_physical,
     log_var=None,
+    prev_position_physical=None,
     lambda_position=cfg.LAMBDA_POSITION,
     lambda_magnetic=cfg.LAMBDA_MAGNETIC,
     lambda_motion=cfg.LAMBDA_MOTION,
     lambda_smoothness=cfg.LAMBDA_SMOOTHNESS,
 ):
     l_position = position_loss(pred_position_scaled, true_position_scaled, log_var)
-    l_magnetic = magnetic_consistency_loss(pred_position_physical, measured_field_physical)
+    l_magnetic = magnetic_consistency_loss(
+        pred_position_physical,
+        measured_field_physical,
+        prev_position_physical=prev_position_physical,
+    )
     l_motion = motion_consistency_loss(pred_position_physical)
     l_smooth = smoothness_loss(pred_position_physical)
 

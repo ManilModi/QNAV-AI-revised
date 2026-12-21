@@ -1,10 +1,12 @@
 """
-Stage 8 -- EKF (Position smoothing + Odometry integration).
+Stage 8 -- EKF (Position/Odometry smoothing + Odometry integration).
 
-Supports both:
-1. Absolute position smoothing (legacy): ConstantVelocityEKF
-2. Relative displacement (odometry) integration: integrate_odometry_ekf
-   and integrate_odometry_per_mission
+Supports:
+1. ConstantAccelerationEKF (9-state PVA with Joseph-form update): reduces
+   turning lag on figure_eight and loiter_circle routes.
+2. ConstantVelocityEKF (legacy 6-state PV): kept for comparison.
+3. Relative displacement (odometry) integration: integrate_odometry_ekf
+   and integrate_odometry_per_mission.
 """
 
 import numpy as np
@@ -12,8 +14,71 @@ import numpy as np
 import congif as cfg
 
 
+class ConstantAccelerationEKF:
+    """
+    A 9-state (position, velocity, acceleration per ENU axis) EKF with
+    Joseph-form covariance updates for numerical stability.
+    """
+
+    def __init__(self, dt_s=1.0, process_noise=None):
+        self.dt = dt_s
+        q = cfg.EKF_PROCESS_NOISE if process_noise is None else process_noise
+
+        # State: [E, N, U, vE, vN, vU, aE, aN, aU]
+        self.x = np.zeros(9)
+        self.P = np.eye(9) * 100.0
+
+        dt = self.dt
+        dt2 = 0.5 * dt * dt
+        self.F = np.eye(9)
+        for i in range(3):
+            self.F[i, i + 3] = dt
+            self.F[i, i + 6] = dt2
+            self.F[i + 3, i + 6] = dt
+
+        self.Q = np.eye(9) * q
+        self.H = np.zeros((3, 9))
+        self.H[0, 0] = 1.0
+        self.H[1, 1] = 1.0
+        self.H[2, 2] = 1.0
+
+        self._initialized = False
+
+    def initialize(self, position):
+        self.x[:3] = position
+        self.x[3:] = 0.0
+        self._initialized = True
+
+    def step(self, measured_position, measurement_variance=None):
+        if not self._initialized:
+            self.initialize(measured_position)
+            return self.x[:3].copy()
+
+        # Predict
+        x_pred = self.F @ self.x
+        P_pred = self.F @ self.P @ self.F.T + self.Q
+
+        # Measurement noise: use model-predicted variance if available,
+        # otherwise a fixed default.
+        if measurement_variance is not None and cfg.EKF_USE_MODEL_UNCERTAINTY:
+            R = np.diag(np.maximum(measurement_variance, 1e-3))
+        else:
+            R = np.eye(3) * 5.0
+
+        # Update (Joseph form for numerical stability)
+        y = measured_position - self.H @ x_pred
+        S = self.H @ P_pred @ self.H.T + R
+        K = P_pred @ self.H.T @ np.linalg.inv(S)
+
+        self.x = x_pred + K @ y
+        I_KH = np.eye(9) - K @ self.H
+        self.P = I_KH @ P_pred @ I_KH.T + K @ R @ K.T
+
+        return self.x[:3].copy()
+
+
 class ConstantVelocityEKF:
-    """A minimal 6-state (position + velocity, per ENU axis) EKF."""
+    """A minimal 6-state (position + velocity, per ENU axis) EKF (legacy)."""
 
     def __init__(self, dt_s=1.0, process_noise=None):
         self.dt = dt_s
@@ -138,11 +203,12 @@ def integrate_odometry_per_mission(
 def apply_ekf_to_trajectory(positions, variances=None, dt_s=1.0):
     """
     positions: [N, 3] array of per-step Physics-Informed Transformer
-    position estimates (physical units, metres), assumed time-ordered.
+    position/displacement estimates (physical units, metres), assumed
+    time-ordered.
     variances: optional [N, 3] array of predicted variances (sigma^2).
-    Returns smoothed [N, 3] positions.
+    Returns smoothed [N, 3] estimates using ConstantAccelerationEKF.
     """
-    ekf = ConstantVelocityEKF(dt_s=dt_s)
+    ekf = ConstantAccelerationEKF(dt_s=dt_s)
     smoothed = np.zeros_like(positions)
 
     for i in range(len(positions)):

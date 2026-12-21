@@ -30,7 +30,7 @@ TEST_FRACTION = 0.15
 DL_SCALER_PATH = "models/dl_feature_scaler.pkl"
 DL_TARGET_SCALER_PATH = "models/dl_target_scaler.pkl"
 
-FEATURE_COLUMNS = [
+BASE_FEATURE_COLUMNS = [
     "Bx_meas_nT",
     "By_meas_nT",
     "Bz_meas_nT",
@@ -44,11 +44,27 @@ FEATURE_COLUMNS = [
     "yaw_deg",
 ]
 
+DERIVED_FEATURE_COLUMNS = [
+    f"{c}_{suffix}"
+    for c in [
+        "Bx_meas_nT",
+        "By_meas_nT",
+        "Bz_meas_nT",
+        "B_total_meas_nT",
+        "roll_deg",
+        "pitch_deg",
+        "yaw_deg",
+    ]
+    for suffix in ["diff1", "rmean5", "rstd5"]
+]
+
+FEATURE_COLUMNS = BASE_FEATURE_COLUMNS + DERIVED_FEATURE_COLUMNS
+
 # Switch from absolute ENU position to relative step-wise displacement (odometry)
 TARGET_COLUMNS = ["dPx_m", "dPy_m", "dPz_m"]
 
 # ---- Stage 3: sequence construction ---------------------------------------
-SEQUENCE_LENGTH = 32
+SEQUENCE_LENGTH = 16     # Tighter window avoids smearing curved turns
 
 # ---- Stage 4 / 5 / 6: model hyper-parameters -------------------------------
 HIDDEN_SIZE = 64
@@ -68,7 +84,7 @@ EARLY_STOP_PATIENCE = 12
 
 # ---- Stage 6: physics-informed loss weights --------------------------------
 LAMBDA_POSITION = 1.0
-LAMBDA_MAGNETIC = 0.0
+LAMBDA_MAGNETIC = 0.05   # Start small so odometry loss still dominates
 LAMBDA_MOTION = 0.0      # Disable until mission boundaries are masked in losses.py
 LAMBDA_SMOOTHNESS = 0.0  # Disable until mission boundaries are masked in losses.py
 
@@ -77,7 +93,7 @@ MIN_LOG_VAR = -5.0
 MAX_LOG_VAR = 3.0        # Prevents log_var from drowning out position gradients
 
 # ---- Stage 8: EKF ------------------------------------------------------------
-EKF_PROCESS_NOISE = 0.5
+EKF_PROCESS_NOISE = 0.2  # Slightly tighter smoothing for the CA-EKF
 EKF_USE_MODEL_UNCERTAINTY = True
 
 # ---- Model checkpoint paths -------------------------------------------------

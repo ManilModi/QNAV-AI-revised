@@ -1,10 +1,10 @@
 """
 Stage 2 -- Data preprocessing.
 
-Raw missions -> relative displacement targets -> validation ->
-missing/invalid check -> normalization -> mission-level train/val/test
-split -> (sequence generation happens in preprocessing/windowing.py,
-stage 3).
+Raw missions -> relative displacement targets -> temporal features
+(diff1, rmean5, rstd5) -> validation -> missing/invalid check ->
+mission-level train/val/test split -> normalization ->
+(sequence generation happens in preprocessing/windowing.py, stage 3).
 
 Split first, create windows second -- so that no sliding window ever
 straddles a train/val/test boundary, and no mission appears in more than
@@ -19,7 +19,7 @@ import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
 import congif as cfg
-from preprocessing.windowing import add_relative_targets
+from preprocessing.windowing import add_relative_targets, add_temporal_features
 
 
 def load_raw_missions(path=None):
@@ -68,8 +68,8 @@ def mission_level_split(df, seed=None):
     n_val = int(round(n * cfg.VAL_FRACTION))
 
     train_ids = set(mission_ids[:n_train])
-    val_ids = set(mission_ids[n_train:n_train + n_val])
-    test_ids = set(mission_ids[n_train + n_val:])
+    val_ids = set(mission_ids[n_train : n_train + n_val])
+    test_ids = set(mission_ids[n_train + n_val :])
 
     splits = {
         "train": df[df["mission_id"].isin(train_ids)].reset_index(drop=True),
@@ -119,6 +119,10 @@ def preprocess():
     # strictly within each mission before validating/splitting/scaling.
     if all(c in ["dPx_m", "dPy_m", "dPz_m"] for c in cfg.TARGET_COLUMNS):
         df = add_relative_targets(df)
+
+    # Add 1-step derivatives (diff1) and 5-step rolling denoising features
+    # strictly within each mission_id.
+    df = add_temporal_features(df)
 
     df = validate_missions(df)
 

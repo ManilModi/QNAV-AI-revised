@@ -1,17 +1,17 @@
 {
   "BiLSTM": {
-    "parameter_count": 75779,
-    "model_size_MB": 0.2890739440917969,
-    "inference_time_ms_per_sample": 0.14706312504131347
+    "parameter_count": 77123,
+    "model_size_MB": 0.2942008972167969,
+    "inference_time_ms_per_sample": 0.1368475001072511
   },
   "Temporal Transformer": {
-    "parameter_count": 69891,
-    "model_size_MB": 0.2666130065917969,
-    "inference_time_ms_per_sample": 0.15498624998144805
+    "parameter_count": 71235,
+    "model_size_MB": 0.2717399597167969,
+    "inference_time_ms_per_sample": 0.1441500000510132
   },
   "Physics-Informed Transformer": {
-    "parameter_count": 72070,
-    "model_size_MB": 0.27492523193359375,
-    "inference_time_ms_per_sample": 0.17384124985255767
+    "parameter_count": 73414,
+    "model_size_MB": 0.28005218505859375,
+    "inference_time_ms_per_sample": 0.14340624984470196
   }
 }

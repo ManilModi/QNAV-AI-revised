@@ -1,8 +1,8 @@
 """
 Stage 3 -- Sequence construction.
 
-Builds temporal windows [t-31 ... t-1] -> target at t, per mission, so that
-no window ever crosses a mission boundary (each mission is its own
+Builds temporal windows [t-sequence_length ... t-1] -> target at t, per mission,
+so that no window ever crosses a mission boundary (each mission is its own
 independent trajectory).
 
 Input per sample:  [sequence_length x num_features]
@@ -11,6 +11,7 @@ Target per sample: [dPx_m, dPy_m, dPz_m] (relative step-wise ENU displacement)
 """
 
 import numpy as np
+import pandas as pd
 
 import congif as cfg
 
@@ -32,6 +33,41 @@ def add_relative_targets(
     for p_col, d_col in zip(pos_cols, delta_cols):
         df[d_col] = df.groupby("mission_id")[p_col].diff().fillna(0.0)
     return df
+
+
+def add_temporal_features(df):
+    """
+    Adds temporal derivative (diff1) and 5-step rolling denoising features
+    (rmean5, rstd5) strictly within each mission_id (no cross-mission leakage).
+
+    Call this in preprocess_dl.py right after add_relative_targets(df) and
+    before mission_level_split(df).
+    """
+    df = df.sort_values(["mission_id", "time_s"]).copy()
+    g = df.groupby("mission_id")
+
+    base_cols = [
+        "Bx_meas_nT",
+        "By_meas_nT",
+        "Bz_meas_nT",
+        "B_total_meas_nT",
+        "roll_deg",
+        "pitch_deg",
+        "yaw_deg",
+    ]
+    new_cols = {}
+    for col in base_cols:
+        # 1-step derivative (rate of change / angular rate proxy)
+        new_cols[f"{col}_diff1"] = g[col].diff(1).fillna(0.0)
+        # 5-step rolling mean & std to denoise magnetic/attitude readings
+        new_cols[f"{col}_rmean5"] = g[col].transform(
+            lambda s: s.rolling(5, min_periods=1).mean()
+        )
+        new_cols[f"{col}_rstd5"] = g[col].transform(
+            lambda s: s.rolling(5, min_periods=1).std().fillna(0.0)
+        )
+
+    return pd.concat([df, pd.DataFrame(new_cols, index=df.index)], axis=1)
 
 
 def build_windows_for_mission(mission_df, sequence_length):

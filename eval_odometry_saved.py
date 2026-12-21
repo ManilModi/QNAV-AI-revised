@@ -14,7 +14,11 @@ from preprocessing.preprocess_dl import (
     mission_level_split,
     validate_missions,
 )
-from preprocessing.windowing import add_relative_targets, build_windows
+from preprocessing.windowing import (
+    add_relative_targets,
+    add_temporal_features,
+    build_windows,
+)
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -22,10 +26,11 @@ device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 feature_scaler = joblib.load(cfg.DL_SCALER_PATH)
 target_scaler = joblib.load(cfg.DL_TARGET_SCALER_PATH)
 
-# 2. Rebuild the exact same mission-level test split with odometry targets
+# 2. Rebuild the exact same mission-level test split with odometry & temporal features
 df = load_raw_missions()
 if list(cfg.TARGET_COLUMNS) == ["dPx_m", "dPy_m", "dPz_m"]:
     df = add_relative_targets(df)
+df = add_temporal_features(df)
 df = validate_missions(df)
 
 splits_raw = mission_level_split(df)
@@ -45,7 +50,7 @@ transformer_model.load_state_dict(torch.load(cfg.TRANSFORMER_MODEL_PATH, map_loc
 physics_model = PhysicsInformedTransformer(num_features=num_features, predict_uncertainty=True)
 physics_model.load_state_dict(torch.load(cfg.PHYSICS_TRANSFORMER_MODEL_PATH, map_location=device))
 
-# 4. Run Stage 9 evaluation (automatically integrates odometry back to ENU)
+# 4. Run Stage 9 evaluation (per-step odometry error by default)
 mission_index_df = pd.read_csv(cfg.MISSION_INDEX_PATH)
 results = run_stage9_evaluation(
     bilstm_model=bilstm_model,
