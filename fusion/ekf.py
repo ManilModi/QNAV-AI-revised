@@ -2,8 +2,9 @@
 Stage 8 -- EKF (Position/Odometry smoothing + Odometry integration).
 
 Supports:
-1. ConstantAccelerationEKF (9-state PVA with Joseph-form update): reduces
-   turning lag on figure_eight and loiter_circle routes.
+1. ConstantAccelerationEKF (9-state PVA with Joseph-form update + optional
+   innovation-based adaptive Q-scaling): reduces turning lag on figure_eight,
+   loiter_circle, and sharp reversals on zigzag routes.
 2. ConstantVelocityEKF (legacy 6-state PV): kept for comparison.
 3. Relative displacement (odometry) integration: integrate_odometry_ekf
    and integrate_odometry_per_mission.
@@ -17,12 +18,23 @@ import congif as cfg
 class ConstantAccelerationEKF:
     """
     A 9-state (position, velocity, acceleration per ENU axis) EKF with
-    Joseph-form covariance updates for numerical stability.
+    Joseph-form covariance updates and innovation-based adaptive Q-scaling.
     """
 
-    def __init__(self, dt_s=1.0, process_noise=None):
+    def __init__(
+        self,
+        dt_s=1.0,
+        process_noise=None,
+        adaptive=True,
+        nis_threshold=7.81,   # chi2.ppf(0.95, df=3)
+        max_q_scale=10.0,
+    ):
         self.dt = dt_s
-        q = cfg.EKF_PROCESS_NOISE if process_noise is None else process_noise
+        self.base_q = cfg.EKF_PROCESS_NOISE if process_noise is None else process_noise
+        self.adaptive = adaptive
+        self.nis_threshold = nis_threshold
+        self.max_q_scale = max_q_scale
+        self.q_scale = 1.0
 
         # State: [E, N, U, vE, vN, vU, aE, aN, aU]
         self.x = np.zeros(9)
@@ -36,7 +48,7 @@ class ConstantAccelerationEKF:
             self.F[i, i + 6] = dt2
             self.F[i + 3, i + 6] = dt
 
-        self.Q = np.eye(9) * q
+        self.Q_base = np.eye(9) * self.base_q
         self.H = np.zeros((3, 9))
         self.H[0, 0] = 1.0
         self.H[1, 1] = 1.0
@@ -47,6 +59,7 @@ class ConstantAccelerationEKF:
     def initialize(self, position):
         self.x[:3] = position
         self.x[3:] = 0.0
+        self.q_scale = 1.0
         self._initialized = True
 
     def step(self, measured_position, measurement_variance=None):
@@ -54,9 +67,10 @@ class ConstantAccelerationEKF:
             self.initialize(measured_position)
             return self.x[:3].copy()
 
-        # Predict
+        # Predict using scaled process noise
+        Q = self.Q_base * self.q_scale
         x_pred = self.F @ self.x
-        P_pred = self.F @ self.P @ self.F.T + self.Q
+        P_pred = self.F @ self.P @ self.F.T + Q
 
         # Measurement noise: use model-predicted variance if available,
         # otherwise a fixed default.
@@ -65,11 +79,23 @@ class ConstantAccelerationEKF:
         else:
             R = np.eye(3) * 5.0
 
-        # Update (Joseph form for numerical stability)
+        # Innovation & adaptive Q-scaling check
         y = measured_position - self.H @ x_pred
         S = self.H @ P_pred @ self.H.T + R
-        K = P_pred @ self.H.T @ np.linalg.inv(S)
+        S_inv = np.linalg.inv(S)
 
+        if self.adaptive:
+            nis = float(y.T @ S_inv @ y)
+            if nis > self.nis_threshold:
+                # Sharp maneuver / reversal detected -> loosen Q for next step
+                ratio = nis / self.nis_threshold
+                self.q_scale = float(np.clip(ratio, 1.0, self.max_q_scale))
+            else:
+                # Smooth motion -> decay q_scale back toward 1.0
+                self.q_scale = float(max(1.0, 0.5 * (self.q_scale + 1.0)))
+
+        # Update (Joseph form for numerical stability)
+        K = P_pred @ self.H.T @ S_inv
         self.x = x_pred + K @ y
         I_KH = np.eye(9) - K @ self.H
         self.P = I_KH @ P_pred @ I_KH.T + K @ R @ K.T
@@ -200,15 +226,20 @@ def integrate_odometry_per_mission(
     return est_positions
 
 
-def apply_ekf_to_trajectory(positions, variances=None, dt_s=1.0):
+def apply_ekf_to_trajectory(
+    positions,
+    variances=None,
+    dt_s=1.0,
+    adaptive=True,
+):
     """
     positions: [N, 3] array of per-step Physics-Informed Transformer
     position/displacement estimates (physical units, metres), assumed
     time-ordered.
     variances: optional [N, 3] array of predicted variances (sigma^2).
-    Returns smoothed [N, 3] estimates using ConstantAccelerationEKF.
+    Returns smoothed [N, 3] estimates using adaptive ConstantAccelerationEKF.
     """
-    ekf = ConstantAccelerationEKF(dt_s=dt_s)
+    ekf = ConstantAccelerationEKF(dt_s=dt_s, adaptive=adaptive)
     smoothed = np.zeros_like(positions)
 
     for i in range(len(positions)):
@@ -218,13 +249,21 @@ def apply_ekf_to_trajectory(positions, variances=None, dt_s=1.0):
     return smoothed
 
 
-def apply_ekf_per_mission(positions, mission_ids, variances=None, dt_s=1.0):
+def apply_ekf_per_mission(
+    positions,
+    mission_ids,
+    variances=None,
+    dt_s=1.0,
+    adaptive=True,
+):
     """Runs a fresh EKF for each mission so trajectories don't bleed across missions."""
     smoothed = np.zeros_like(positions)
 
     for mission_id in np.unique(mission_ids):
         mask = mission_ids == mission_id
         var_subset = variances[mask] if variances is not None else None
-        smoothed[mask] = apply_ekf_to_trajectory(positions[mask], var_subset, dt_s)
+        smoothed[mask] = apply_ekf_to_trajectory(
+            positions[mask], var_subset, dt_s, adaptive=adaptive
+        )
 
     return smoothed
