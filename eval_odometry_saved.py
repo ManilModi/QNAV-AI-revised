@@ -28,7 +28,8 @@ target_scaler = joblib.load(cfg.DL_TARGET_SCALER_PATH)
 
 # 2. Rebuild the exact same mission-level test split with odometry & temporal features
 df = load_raw_missions()
-if list(cfg.TARGET_COLUMNS) == ["dPx_m", "dPy_m", "dPz_m"]:
+odometry_cols = {"dPx_m", "dPy_m", "dPz_m", "ds_along_m", "ds_cross_m"}
+if any(c in odometry_cols for c in cfg.TARGET_COLUMNS):
     df = add_relative_targets(df)
 df = add_temporal_features(df)
 df = validate_missions(df)

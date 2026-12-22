@@ -1,10 +1,10 @@
 """
 Stage 2 -- Data preprocessing.
 
-Raw missions -> relative displacement targets -> temporal features
-(diff1, rmean5, rstd5) -> validation -> missing/invalid check ->
-mission-level train/val/test split -> normalization ->
-(sequence generation happens in preprocessing/windowing.py, stage 3).
+Raw missions -> relative displacement targets (global ENU + heading-relative)
+-> temporal features (sin/cos attitude, Bh, wrap-safe diff1, rmean5, rstd5)
+-> validation -> missing/invalid check -> mission-level train/val/test split
+-> normalization -> (sequence generation happens in preprocessing/windowing.py, stage 3).
 
 Split first, create windows second -- so that no sliding window ever
 straddles a train/val/test boundary, and no mission appears in more than
@@ -115,13 +115,14 @@ def preprocess():
     """
     df = load_raw_missions()
 
-    # Compute relative step-wise displacement targets (dPx_m, dPy_m, dPz_m)
-    # strictly within each mission before validating/splitting/scaling.
-    if all(c in ["dPx_m", "dPy_m", "dPz_m"] for c in cfg.TARGET_COLUMNS):
+    # Compute relative step-wise displacement targets (both dPx/dPy/dPz and
+    # heading-relative ds_along/ds_cross/dPz) strictly within each mission.
+    odometry_cols = {"dPx_m", "dPy_m", "dPz_m", "ds_along_m", "ds_cross_m"}
+    if any(c in odometry_cols for c in cfg.TARGET_COLUMNS):
         df = add_relative_targets(df)
 
-    # Add 1-step derivatives (diff1) and 5-step rolling denoising features
-    # strictly within each mission_id.
+    # Add sin/cos attitude, horizontal magnetic magnitude Bh, wrap-safe diff1,
+    # and 5-step rolling denoising features strictly within each mission_id.
     df = add_temporal_features(df)
 
     df = validate_missions(df)
