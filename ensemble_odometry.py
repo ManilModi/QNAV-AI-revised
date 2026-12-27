@@ -143,7 +143,7 @@ def main(w_xgb=0.65):
     grid_report.to_csv(grid_csv, index=False)
     print(f"\nSaved grid resolution sweep to {grid_csv}")
 
-    # 7. Train or load PPO Adaptive Particle Filter Tuner (strictly on train split)
+    # 7. Train or load PPO Adaptive Particle Filter Tuner (strictly on train/val splits)
     ppo_path = os.path.join("outputs", "ppo_pf_tuner.pt")
     ppo_policy = ActorCritic().to(device)
     if os.path.exists(ppo_path):
@@ -166,14 +166,30 @@ def main(w_xgb=0.65):
         else:
             y_tr_xgb_enu = y_tr_xgb_raw
 
+        val_df = align_to_dl_windows(splits["val"], cfg.SEQUENCE_LENGTH)
+        y_val_enu = val_df[["dPx_m", "dPy_m", "dPz_m"]].values.astype(np.float32)
+        val_mids = val_df["mission_id"].values
+        val_yaw = val_df["prev_yaw_deg"].values
+
+        X_val_xgb = val_df[bundle["feature_columns"]].values
+        y_val_xgb_raw = np.column_stack(
+            [bundle["models"][c].predict(X_val_xgb) for c in bundle["target_columns"]]
+        )
+        if bundle.get("use_heading_relative_targets", False):
+            dx_v, dy_v = heading_to_enu_frame(y_val_xgb_raw[:, 0], y_val_xgb_raw[:, 1], val_yaw)
+            y_val_xgb_enu = np.column_stack([dx_v, dy_v, y_val_xgb_raw[:, 2]])
+        else:
+            y_val_xgb_enu = y_val_xgb_raw
+
         ppo_policy = train_ppo_tuner(
             d_true_enu=y_tr_enu,
             d_pred_enu=y_tr_xgb_enu,
             mag_meas=train_df[mag_cols].values,
             mission_ids=tr_mids,
-            edge_m=100.0,
+            val_data=(y_val_enu, y_val_xgb_enu, val_df[mag_cols].values, val_mids),
+            edge_m=50.0,
             num_particles=250,
-            epochs=40,
+            epochs=200,
             save_path=ppo_path,
         )
 
@@ -184,8 +200,8 @@ def main(w_xgb=0.65):
         mag_meas=test_df[mag_cols].values,
         mission_ids=mission_ids,
         ppo_policy=ppo_policy,
-        edge_m=100.0,
-        num_particles=500,
+        edge_m=50.0,
+        num_particles=1000,
         sigma_odom_m=60.0,
         sigma_mag_nT=20.0,
     )

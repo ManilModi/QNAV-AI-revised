@@ -2,13 +2,13 @@
 Interactive Plotly visualizer for QNAV-AI geomagnetic grid map matching.
 
 Uses:
-  - go.Heatmap   -> background 2D geomagnetic anomaly grid (B_total_nT)
-  - go.Scattergl -> WebGL-accelerated trajectories comparing:
-                    1. Ground Truth
-                    2. Pure Odometry (unbounded drift)
-                    3. Greedy Grid Snapper
-                    4. SIR Particle Filter
-                    5. PPO-Adaptive SIR Particle Filter (if outputs/ppo_pf_tuner.pt exists)
+- go.Heatmap   -> background 2D geomagnetic anomaly grid (B_total_nT)
+- go.Scattergl -> WebGL-accelerated trajectories comparing:
+  1. Ground Truth
+  2. Pure Odometry (unbounded drift)
+  3. Greedy Grid Snapper
+  4. SIR Particle Filter
+  5. PPO-Adaptive SIR Particle Filter (if outputs/ppo_pf_tuner.pt exists)
 """
 
 import argparse
@@ -22,6 +22,12 @@ from scipy.spatial import cKDTree
 
 import congif as cfg
 from benchmark_xgb_odometry import add_causal_lags, align_to_dl_windows
+from evaluation.geodetic_metrics import (
+    DEFAULT_REF_ALT_M,
+    DEFAULT_REF_LAT_DEG,
+    DEFAULT_REF_LON_DEG,
+    enu_to_geodetic,
+)
 from fusion.grid_map_matcher import (
     GeomagneticGridMap,
     match_mission_on_grid,
@@ -48,6 +54,19 @@ def load_mission_mag(mission_id):
 
     mag_cols = ["Bx_meas_nT", "By_meas_nT", "Bz_meas_nT", "B_total_meas_nT"]
     return sub[mag_cols].values.astype(np.float64)
+
+
+def _enu_to_lla_cols(p_enu):
+    """Converts [T, 3] ENU array into [T, 3] WGS-84 (lat_deg, lon_deg, alt_m)."""
+    lat, lon, alt = enu_to_geodetic(
+        p_enu[:, 0],
+        p_enu[:, 1],
+        p_enu[:, 2],
+        DEFAULT_REF_LAT_DEG,
+        DEFAULT_REF_LON_DEG,
+        DEFAULT_REF_ALT_M,
+    )
+    return np.column_stack([lat, lon, alt])
 
 
 def plot_grid_and_trajectories(
@@ -127,6 +146,11 @@ def plot_grid_and_trajectories(
     err_greedy = np.linalg.norm(p_greedy - p_true, axis=1)
     err_pf = np.linalg.norm(p_pf - p_true, axis=1)
 
+    # Convert predicted ENU paths to WGS-84 (lat, lon, alt) for hover tooltips
+    lla_odom = _enu_to_lla_cols(p_odom)
+    lla_greedy = _enu_to_lla_cols(p_greedy)
+    lla_pf = _enu_to_lla_cols(p_pf)
+
     # 5. Reshape B_total_nT into 2D grid for go.Heatmap
     ny, nx = len(grid.n_axis), len(grid.e_axis)
     b_total_2d = grid.node_mag[:, 3].reshape(ny, nx)
@@ -174,8 +198,13 @@ def plot_grid_and_trajectories(
             mode="lines",
             line=dict(color="#FF5252", width=2.2, dash="dash"),
             name=f"Pure Odometry (FDE: {odom_fde:,.0f} m)",
-            customdata=np.column_stack([traj["step"], traj["err_3d_m"]]),
-            hovertemplate="Step: %{customdata[0]:.0f}<br>Drift Error: %{customdata[1]:,.1f} m<extra>Pure Odometry</extra>",
+            customdata=np.column_stack([traj["step"], traj["err_3d_m"], lla_odom]),
+            hovertemplate=(
+                "Step: %{customdata[0]:.0f}<br>"
+                "Lat: %{customdata[2]:.5f}°, Lon: %{customdata[3]:.5f}°<br>"
+                "Alt: %{customdata[4]:.1f} m<br>"
+                "Drift Error: %{customdata[1]:,.1f} m<extra>Pure Odometry</extra>"
+            ),
         )
     )
 
@@ -187,8 +216,13 @@ def plot_grid_and_trajectories(
             mode="lines",
             line=dict(color="#00B0FF", width=2.2),
             name=f"Greedy Snapper ({int(edge_m)} m | FDE: {greedy_fde:,.0f} m)",
-            customdata=np.column_stack([traj["step"], err_greedy]),
-            hovertemplate="Step: %{customdata[0]:.0f}<br>Greedy Error: %{customdata[1]:,.1f} m<extra>Greedy Snapper</extra>",
+            customdata=np.column_stack([traj["step"], err_greedy, lla_greedy]),
+            hovertemplate=(
+                "Step: %{customdata[0]:.0f}<br>"
+                "Lat: %{customdata[2]:.5f}°, Lon: %{customdata[3]:.5f}°<br>"
+                "Alt: %{customdata[4]:.1f} m<br>"
+                "Greedy Error: %{customdata[1]:,.1f} m<extra>Greedy Snapper</extra>"
+            ),
         )
     )
 
@@ -200,8 +234,13 @@ def plot_grid_and_trajectories(
             mode="lines",
             line=dict(color="#00E676", width=2.6),
             name=f"SIR Particle Filter (N={num_particles} | FDE: {pf_fde:,.0f} m)",
-            customdata=np.column_stack([traj["step"], err_pf]),
-            hovertemplate="Step: %{customdata[0]:.0f}<br>PF Error: %{customdata[1]:,.1f} m<extra>SIR Particle Filter</extra>",
+            customdata=np.column_stack([traj["step"], err_pf, lla_pf]),
+            hovertemplate=(
+                "Step: %{customdata[0]:.0f}<br>"
+                "Lat: %{customdata[2]:.5f}°, Lon: %{customdata[3]:.5f}°<br>"
+                "Alt: %{customdata[4]:.1f} m<br>"
+                "PF Error: %{customdata[1]:,.1f} m<extra>SIR Particle Filter</extra>"
+            ),
         )
     )
 
@@ -220,6 +259,7 @@ def plot_grid_and_trajectories(
         )
         ppo_fde = np.hypot(p_ppo[-1, 0] - p_true[-1, 0], p_ppo[-1, 1] - p_true[-1, 1])
         err_ppo = np.linalg.norm(p_ppo - p_true, axis=1)
+        lla_ppo = _enu_to_lla_cols(p_ppo)
         fig.add_trace(
             go.Scattergl(
                 x=p_ppo[:, 0],
@@ -227,8 +267,13 @@ def plot_grid_and_trajectories(
                 mode="lines",
                 line=dict(color="#FFD740", width=2.6),
                 name=f"PPO-Adaptive PF (N={num_particles} | FDE: {ppo_fde:,.0f} m)",
-                customdata=np.column_stack([traj["step"], err_ppo]),
-                hovertemplate="Step: %{customdata[0]:.0f}<br>PPO-PF Error: %{customdata[1]:,.1f} m<extra>PPO-Adaptive PF</extra>",
+                customdata=np.column_stack([traj["step"], err_ppo, lla_ppo]),
+                hovertemplate=(
+                    "Step: %{customdata[0]:.0f}<br>"
+                    "Lat: %{customdata[2]:.5f}°, Lon: %{customdata[3]:.5f}°<br>"
+                    "Alt: %{customdata[4]:.1f} m<br>"
+                    "PPO-PF Error: %{customdata[1]:,.1f} m<extra>PPO-Adaptive PF</extra>"
+                ),
             )
         )
 

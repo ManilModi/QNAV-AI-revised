@@ -57,6 +57,9 @@ class GeomagneticGridMap:
         self.node_mag = np.asarray(
             mag_field_fn(self.node_e, self.node_n), dtype=np.float64
         )
+        # Reshape into 2D grid [ny, nx, 4] for fast O(1) bilinear interpolation
+        self.mag_grid_2d = self.node_mag.reshape(len(self.n_axis), len(self.e_axis), -1)
+        
         self.node_lat, self.node_lon, _ = enu_to_geodetic(
             self.node_e,
             self.node_n,
@@ -76,6 +79,47 @@ class GeomagneticGridMap:
     def query_radius(self, xy, radius_m):
         """Returns indices of all grid nodes within radius_m of xy=[E, N]."""
         return self.tree.query_ball_point(xy, r=radius_m)
+    
+    def interpolate_bilinear(self, xy):
+        """
+        Vectorized bilinear interpolation of [Bx, By, Bz, B_total] at continuous
+        2D ENU coordinates xy=[N, 2].
+
+        Returns:
+          mag_interp: [N, 4] interpolated magnetic vectors
+          out_of_bounds: [N] boolean mask (True if outside grid bounds)
+        """
+        xy = np.asarray(xy, dtype=np.float64)
+        e0, n0 = self.e_axis[0], self.n_axis[0]
+        nx, ny = len(self.e_axis), len(self.n_axis)
+
+        # Continuous grid indices
+        fx = (xy[:, 0] - e0) / self.edge_m
+        fy = (xy[:, 1] - n0) / self.edge_m
+
+        out_of_bounds = (fx < 0.0) | (fx >= nx - 1) | (fy < 0.0) | (fy >= ny - 1)
+
+        # Clamp for safe indexing
+        fx_c = np.clip(fx, 0.0, nx - 1.0 - 1e-9)
+        fy_c = np.clip(fy, 0.0, ny - 1.0 - 1e-9)
+
+        ix = np.floor(fx_c).astype(np.int64)
+        iy = np.floor(fy_c).astype(np.int64)
+        dx = (fx_c - ix)[:, None]
+        dy = (fy_c - iy)[:, None]
+
+        q00 = self.mag_grid_2d[iy, ix]
+        q10 = self.mag_grid_2d[iy, ix + 1]
+        q01 = self.mag_grid_2d[iy + 1, ix]
+        q11 = self.mag_grid_2d[iy + 1, ix + 1]
+
+        mag_interp = (
+            q00 * (1.0 - dx) * (1.0 - dy)
+            + q10 * dx * (1.0 - dy)
+            + q01 * (1.0 - dx) * dy
+            + q11 * dx * dy
+        )
+        return mag_interp, out_of_bounds
 
 
 def build_grid_from_dataframe(
@@ -224,12 +268,10 @@ def match_mission_particle_filter(
         )
         z_curr += float(d_pred_enu[t, 2])
 
-        # 2. Weight: nearest-node likelihood, heavily penalizing out-of-grid particles
-        dists, idxs = grid.tree.query(particles_xy, k=1)
-        node_b = grid.node_mag[idxs]
+        # 2. Weight: continuous bilinear interpolation likelihood
+        node_b, out_of_bounds = grid.interpolate_bilinear(particles_xy)
         mag_sq = np.sum((node_b - mag_meas[t]) ** 2, axis=1)
 
-        out_of_bounds = dists > (1.5 * grid.edge_m)
         log_w = np.log(np.maximum(weights, 1e-300)) - inv_2_mag * mag_sq
         log_w[out_of_bounds] -= 100.0  # kill particles that drift off the map
         log_w -= np.max(log_w)
@@ -437,7 +479,8 @@ def compare_all_matchers(
     mag_meas,
     mission_ids,
     ppo_policy=None,
-    edge_m=100.0,
+    alt_m=None,
+    edge_m=50.0,
     num_particles=500,
     sigma_odom_m=60.0,
     sigma_mag_nT=20.0,
@@ -452,6 +495,7 @@ def compare_all_matchers(
     d_pred_enu = np.asarray(d_pred_enu, dtype=np.float64)
     mag_meas = np.asarray(mag_meas, dtype=np.float64)
     mission_ids = np.asarray(mission_ids)
+    alt_arr = None if alt_m is None else np.asarray(alt_m, dtype=np.float64)
 
     d_greedy = np.zeros_like(d_pred_enu)
     d_pf = np.zeros_like(d_pred_enu)
@@ -460,6 +504,7 @@ def compare_all_matchers(
     for mid in np.unique(mission_ids):
         mask = mission_ids == mid
         dt, dp, mm = d_true_enu[mask], d_pred_enu[mask], mag_meas[mask]
+        am = alt_arr[mask] if alt_arr is not None else None
         p_true = np.cumsum(dt, axis=0)
         pad = max(1000.0, 2.0 * edge_m)
         e_bounds = (p_true[:, 0].min() - pad, p_true[:, 0].max() + pad)
