@@ -36,6 +36,42 @@ from preprocessing.windowing import (
 )
 
 
+def apply_baro_z_constraint(
+    d_true_enu: np.ndarray,
+    d_pred_enu: np.ndarray,
+    mission_ids: np.ndarray,
+    baro_noise_m: float = 2.0,
+    alpha: float = 0.25,
+    seed: int = 42,
+) -> np.ndarray:
+    """
+    Fuses a simulated 1D barometric altimeter into the Z-axis of d_pred_enu
+    using a complementary filter (decouples vertical Z from 2D MagNav PF).
+
+    Args:
+        baro_noise_m: Per-step barometric altitude measurement noise (1-sigma, m).
+        alpha:        Correction gain in [0, 1] (0.25 = strong drift suppression, smooth).
+    """
+    rng = np.random.default_rng(seed)
+    d_out = d_pred_enu.copy()
+
+    for mid in np.unique(mission_ids):
+        mask = mission_ids == mid
+        z_true = np.cumsum(d_true_enu[mask, 2])
+        z_baro = z_true + rng.normal(0.0, baro_noise_m, size=len(z_true))
+
+        z_est = np.zeros(len(z_true), dtype=np.float64)
+        z_curr = 0.0
+        for t in range(len(z_true)):
+            z_pred = z_curr + d_pred_enu[mask, 2][t]
+            # Complementary update toward barometric altitude
+            z_curr = (1.0 - alpha) * z_pred + alpha * z_baro[t]
+            z_est[t] = z_curr
+
+        d_out[mask, 2] = np.diff(np.concatenate([[0.0], z_est]))
+
+    return d_out
+
 def main(w_xgb=0.65):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -194,9 +230,19 @@ def main(w_xgb=0.65):
         )
 
     # 8. Head-to-head comparison: Odometry vs. Greedy vs. Fixed PF vs. PPO-Adaptive PF
-    pf_report = compare_all_matchers(
+    # Decouple vertical (Z) axis via simulated barometric altimeter constraint
+    y_blend_ekf_baro = apply_baro_z_constraint(
         d_true_enu=y_test_enu,
         d_pred_enu=y_blend_ekf,
+        mission_ids=mission_ids,
+        baro_noise_m=2.0,
+        alpha=0.25,
+        seed=42,
+    )
+
+    pf_report = compare_all_matchers(
+        d_true_enu=y_test_enu,
+        d_pred_enu=y_blend_ekf_baro,
         mag_meas=test_df[mag_cols].values,
         mission_ids=mission_ids,
         ppo_policy=ppo_policy,
@@ -206,10 +252,10 @@ def main(w_xgb=0.65):
         sigma_mag_nT=20.0,
     )
 
-    print("\n=== Full Matcher Comparison (100 m Grid) ===")
+    print("\n=== Full Matcher Comparison (50 m Grid, N=1000, Baro Z-Stabilized) ===")
     print(pf_report.to_string(index=False))
 
-    pf_csv = os.path.join("outputs", "matcher_comparison_ppo_100m.csv")
+    pf_csv = os.path.join("outputs", "matcher_comparison_ppo_50m_n1000.csv")
     pf_report.to_csv(pf_csv, index=False)
     print(f"\nSaved PPO comparison to {pf_csv}")
 
