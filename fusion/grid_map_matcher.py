@@ -5,8 +5,8 @@ Builds a reference grid of geomagnetic nodes with configurable edge spacing
 (e.g., 500m, 250m, 100m, 50m, 25m), fuses per-step ensemble odometry predictions
 (dPx_m, dPy_m, dPz_m) with measured magnetic vectors (Bx, By, Bz, B_total) via
 either:
-  - Local Bayesian greedy centroid snapping (match_mission_on_grid)
-  - Lightweight SIR Particle Filter (match_mission_particle_filter)
+- Local Bayesian greedy centroid snapping (match_mission_on_grid)
+- Lightweight SIR Particle Filter (match_mission_particle_filter)
 
 and evaluates end-to-end WGS-84 geodetic FDE (% of distance traveled).
 """
@@ -59,7 +59,7 @@ class GeomagneticGridMap:
         )
         # Reshape into 2D grid [ny, nx, 4] for fast O(1) bilinear interpolation
         self.mag_grid_2d = self.node_mag.reshape(len(self.n_axis), len(self.e_axis), -1)
-        
+
         self.node_lat, self.node_lon, _ = enu_to_geodetic(
             self.node_e,
             self.node_n,
@@ -79,7 +79,7 @@ class GeomagneticGridMap:
     def query_radius(self, xy, radius_m):
         """Returns indices of all grid nodes within radius_m of xy=[E, N]."""
         return self.tree.query_ball_point(xy, r=radius_m)
-    
+
     def interpolate_bilinear(self, xy):
         """
         Vectorized bilinear interpolation of [Bx, By, Bz, B_total] at continuous
@@ -237,6 +237,7 @@ def match_mission_particle_filter(
     num_particles: int = 300,
     sigma_odom_m: float = 35.0,
     sigma_mag_nT: float = 25.0,
+    scale_jitter_std: float = 0.35,
     resample_ratio: float = 0.5,
     init_spread_m: float = 15.0,
     seed: int = 42,
@@ -261,7 +262,7 @@ def match_mission_particle_filter(
     for t in range(T):
         # 1. Predict: propagate with both additive noise AND scale uncertainty
         #    (covers biased/overshooting odometry like Mission 8)
-        scale_jitter = rng.normal(1.0, 0.35, size=(num_particles, 1))
+        scale_jitter = rng.normal(1.0, scale_jitter_std, size=(num_particles, 1))
         particles_xy += (
             d_pred_enu[t, :2][None, :] * scale_jitter
             + rng.normal(0.0, sigma_odom_m, size=(num_particles, 2))
@@ -473,6 +474,7 @@ def compare_greedy_vs_pf(
     ]
     return pd.DataFrame(rows)[cols]
 
+
 def compare_all_matchers(
     d_true_enu,
     d_pred_enu,
@@ -487,7 +489,7 @@ def compare_all_matchers(
 ):
     """
     Compares Pure Odometry, Greedy Snapper, Fixed SIR Particle Filter, and
-    (optionally) PPO-Adaptive SIR Particle Filter on the same 100 m grid.
+    (optionally) PPO-Adaptive SIR Particle Filter on the same grid.
     """
     from fusion.ppo_pf_tuner import match_mission_ppo_pf
 
@@ -523,8 +525,12 @@ def compare_all_matchers(
 
         _, d_greedy[mask] = match_mission_on_grid(grid, dp, mm)
         _, d_pf[mask] = match_mission_particle_filter(
-            grid, dp, mm, num_particles=num_particles,
-            sigma_odom_m=sigma_odom_m, sigma_mag_nT=sigma_mag_nT,
+            grid,
+            dp,
+            mm,
+            num_particles=num_particles,
+            sigma_odom_m=sigma_odom_m,
+            sigma_mag_nT=sigma_mag_nT,
         )
         if ppo_policy is not None:
             _, d_ppo[mask] = match_mission_ppo_pf(
@@ -557,6 +563,7 @@ def compare_all_matchers(
         "worst_mission_FDE_m",
     ]
     return pd.DataFrame(rows)[cols]
+
 
 if __name__ == "__main__":
     rng = np.random.default_rng(42)

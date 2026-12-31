@@ -391,7 +391,6 @@ def train_ppo_tuner(
     print(f"[PPO Tuner] Saved trained 6D policy to {save_path}")
     return policy
 
-
 def match_mission_ppo_pf(
     grid: GeomagneticGridMap,
     d_pred_enu: np.ndarray,
@@ -400,11 +399,16 @@ def match_mission_ppo_pf(
     p0_enu: np.ndarray = None,
     num_particles: int = 500,
     init_spread_m: float = 15.0,
+    max_sigma_odom_m: float = None,
+    max_scale_jitter_std: float = None,
     seed: int = 42,
 ):
     """
     Runs the SIR Particle Filter using the trained 6D PPO policy to adapt
     sigma_odom_m, sigma_mag_nT, and scale_jitter_std online at every step.
+
+    Optional upper-bound caps (max_sigma_odom_m, max_scale_jitter_std) prevent
+    magnetic tunneling/shortcutting across tight overlapping calibration loops.
     """
     device = next(policy.parameters()).device
     policy.eval()
@@ -427,6 +431,12 @@ def match_mission_ppo_pf(
             float(phys_act[1]),
             float(phys_act[2]),
         )
+
+        # Optional loop-safe upper bounds to prevent shortcutting across tight turns
+        if max_sigma_odom_m is not None:
+            sigma_odom_m = min(sigma_odom_m, max_sigma_odom_m)
+        if max_scale_jitter_std is not None:
+            scale_jitter_std = min(scale_jitter_std, max_scale_jitter_std)
 
         particles_xy, weights, z_curr, p_hat, neff_r, spread_m, mag_res, oob_f = _run_pf_step(
             particles_xy, weights, z_curr, d_pred_enu[t], mag_meas[t], grid,

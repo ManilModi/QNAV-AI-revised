@@ -1,10 +1,11 @@
 """
 Blends saved leakage-free XGBoost odometry predictions with the saved
-Physics-Informed Transformer, applies the adaptive 9-state CA-EKF, evaluates
-both per-step odometry and end-to-end integrated WGS-84 geodetic performance
-(FDE in metres and % of distance traveled), runs the geomagnetic grid
-map-matching resolution sweep, trains/loads the PPO adaptive Particle Filter
-tuner, and compares all matchers at 100 m grid resolution.
+Physics-Informed Transformer, applies the adaptive 9-state CA-EKF in its
+proper [P, V, A] position state space, evaluates both per-step odometry
+and end-to-end integrated WGS-84 geodetic performance (FDE in metres and
+% of distance traveled), runs the geomagnetic grid map-matching resolution
+sweep, trains/loads the PPO adaptive Particle Filter tuner, and compares
+all matchers at 50 m grid resolution with Barometric Z-stabilization.
 """
 
 import os
@@ -18,7 +19,7 @@ import congif as cfg
 from benchmark_xgb_odometry import add_causal_lags, align_to_dl_windows
 from evaluation.geodetic_metrics import evaluate_geodetic_missions
 from evaluation.metrics import primary_metrics
-from fusion.ekf import apply_ekf_per_mission
+from fusion.ekf import apply_ekf_to_trajectory
 from fusion.grid_map_matcher import compare_all_matchers, evaluate_grid_resolution_sweep
 from fusion.ppo_pf_tuner import ActorCritic, train_ppo_tuner
 from models.physics_transformer import PhysicsInformedTransformer
@@ -36,6 +37,35 @@ from preprocessing.windowing import (
 )
 
 
+def apply_ekf_to_deltas_per_mission(
+    deltas_enu: np.ndarray,
+    mission_ids: np.ndarray,
+    variances: np.ndarray = None,
+    dt_s: float = 1.0,
+) -> np.ndarray:
+    """
+    Integrates per-step displacements (dPx, dPy, dPz) into continuous ENU
+    positions per mission, runs the 9-state ConstantAccelerationEKF in its
+    proper [P, V, A] state space, then differentiates back to displacements.
+    """
+    d_out = np.zeros_like(deltas_enu)
+    for mid in np.unique(mission_ids):
+        mask = mission_ids == mid
+        d_m = deltas_enu[mask]
+        v_m = variances[mask] if variances is not None else None
+
+        # 1. Integrate deltas -> positions
+        pos_m = np.cumsum(d_m, axis=0)
+
+        # 2. Smooth true [P, V, A] trajectory with the 9-state CA-EKF
+        pos_smooth = apply_ekf_to_trajectory(pos_m, variances=v_m, dt_s=dt_s)
+
+        # 3. Differentiate smoothed positions -> smoothed step deltas
+        d_out[mask] = np.vstack([pos_smooth[0], np.diff(pos_smooth, axis=0)])
+
+    return d_out
+
+
 def apply_baro_z_constraint(
     d_true_enu: np.ndarray,
     d_pred_enu: np.ndarray,
@@ -43,34 +73,44 @@ def apply_baro_z_constraint(
     baro_noise_m: float = 2.0,
     alpha: float = 0.25,
     seed: int = 42,
+    verbose: bool = True,
 ) -> np.ndarray:
     """
     Fuses a simulated 1D barometric altimeter into the Z-axis of d_pred_enu
     using a complementary filter (decouples vertical Z from 2D MagNav PF).
-
-    Args:
-        baro_noise_m: Per-step barometric altitude measurement noise (1-sigma, m).
-        alpha:        Correction gain in [0, 1] (0.25 = strong drift suppression, smooth).
     """
     rng = np.random.default_rng(seed)
     d_out = d_pred_enu.copy()
 
     for mid in np.unique(mission_ids):
         mask = mission_ids == mid
+        d_pred_z = d_pred_enu[mask, 2]
         z_true = np.cumsum(d_true_enu[mask, 2])
+        z_raw = np.cumsum(d_pred_z)
         z_baro = z_true + rng.normal(0.0, baro_noise_m, size=len(z_true))
 
         z_est = np.zeros(len(z_true), dtype=np.float64)
         z_curr = 0.0
         for t in range(len(z_true)):
-            z_pred = z_curr + d_pred_enu[mask, 2][t]
-            # Complementary update toward barometric altitude
+            z_pred = z_curr + d_pred_z[t]
             z_curr = (1.0 - alpha) * z_pred + alpha * z_baro[t]
             z_est[t] = z_curr
 
         d_out[mask, 2] = np.diff(np.concatenate([[0.0], z_est]))
 
+        if verbose:
+            raw_fde = abs(z_raw[-1] - z_true[-1])
+            baro_fde = abs(z_est[-1] - z_true[-1])
+            baro_mae = float(np.mean(np.abs(z_est - z_true)))
+            print(
+                f"[Baro Check | Mission {mid}] "
+                f"Raw Z FDE: {raw_fde:.2f} m | "
+                f"Baro Z FDE: {baro_fde:.2f} m | "
+                f"Baro Z MAE: {baro_mae:.2f} m"
+            )
+
     return d_out
+
 
 def main(w_xgb=0.65):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -127,9 +167,11 @@ def main(w_xgb=0.65):
 
     pred_var = np.exp(log_var) * (tgt_scaler.scale_ ** 2)
 
-    # 4. Blend + Adaptive 9-state CA-EKF
+    # 4. Blend + Adaptive 9-state CA-EKF (properly applied in [P, V, A] space)
     y_blend = w_xgb * y_xgb_enu + (1.0 - w_xgb) * y_dl_enu
-    y_blend_ekf = apply_ekf_per_mission(y_blend, mission_ids, variances=pred_var, dt_s=cfg.DT_S)
+    y_blend_ekf = apply_ekf_to_deltas_per_mission(
+        y_blend, mission_ids, variances=pred_var, dt_s=cfg.DT_S
+    )
 
     print(f"=== Step-Wise Odometry Results (w_xgb={w_xgb:.2f}, w_dl={1.0 - w_xgb:.2f}) ===")
     rows = []
